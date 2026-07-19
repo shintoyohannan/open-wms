@@ -97,3 +97,109 @@ class Item(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.sku_code} - {self.name}"
+
+
+class InventoryRecord(TimeStampedModel):
+    """Tracks the quantity of a specific item at a specific location.
+
+    This is the current-state snapshot of inventory. It should always be
+    derivable from summing StockMovement rows for the same item/location,
+    but is kept as a materialized record for fast lookups (avoiding an
+    expensive aggregation query on every read).
+    """
+
+    class Status(models.TextChoices):
+        AVAILABLE = "AVAILABLE", "Available"
+        ON_HOLD = "ON_HOLD", "On Hold"
+        DAMAGED = "DAMAGED", "Damaged"
+        QUARANTINE = "QUARANTINE", "Quarantine"
+
+    item = models.ForeignKey(
+        Item, on_delete=models.CASCADE, related_name="inventory_records"
+    )
+    location = models.ForeignKey(
+        Location, on_delete=models.CASCADE, related_name="inventory_records"
+    )
+    warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.CASCADE, related_name="inventory_records"
+    )
+    quantity_on_hand = models.PositiveIntegerField(default=0)
+    quantity_reserved = models.PositiveIntegerField(default=0)
+    lot_number = models.CharField(max_length=100, blank=True)
+    serial_number = models.CharField(max_length=100, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.AVAILABLE
+    )
+
+    class Meta:
+        ordering = ["item", "location"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item", "location", "lot_number", "serial_number", "status"],
+                name="unique_inventory_slot",
+            )
+        ]
+
+    @property
+    def quantity_available(self) -> int:
+        """Quantity free to allocate: on-hand minus what's already reserved."""
+        return self.quantity_on_hand - self.quantity_reserved
+
+    def __str__(self) -> str:
+        return (
+            f"{self.item.sku_code} @ {self.location.bin_code} ({self.quantity_on_hand})"
+        )
+
+
+class StockMovement(TimeStampedModel):
+    """Immutable audit record of every inventory movement.
+
+    This is the append-only ledger every enterprise WMS relies on for
+    traceability and compliance. Never update or delete rows here — always
+    insert a new movement, even for corrections (insert a reversing entry).
+    """
+
+    class MovementType(models.TextChoices):
+        RECEIPT = "RECEIPT", "Receipt"
+        PUTAWAY = "PUTAWAY", "Putaway"
+        PICK = "PICK", "Pick"
+        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+        TRANSFER = "TRANSFER", "Transfer"
+        SHIPMENT = "SHIPMENT", "Shipment"
+        RETURN = "RETURN", "Return"
+
+    item = models.ForeignKey(
+        Item, on_delete=models.PROTECT, related_name="stock_movements"
+    )
+    from_location = models.ForeignKey(
+        Location,
+        on_delete=models.PROTECT,
+        related_name="movements_from",
+        null=True,
+        blank=True,
+        help_text="Null for inbound movements with no prior location (e.g. receipt).",
+    )
+    to_location = models.ForeignKey(
+        Location,
+        on_delete=models.PROTECT,
+        related_name="movements_to",
+        null=True,
+        blank=True,
+        help_text="Null for outbound movements with no destination (e.g. shipment).",
+    )
+    quantity = models.PositiveIntegerField()
+    movement_type = models.CharField(max_length=20, choices=MovementType.choices)
+    performed_by = models.ForeignKey(
+        "auth.User", on_delete=models.PROTECT, related_name="stock_movements"
+    )
+    reference_id = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Related order/shipment/ASN ID, if applicable.",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.movement_type} - {self.item.sku_code} x{self.quantity}"

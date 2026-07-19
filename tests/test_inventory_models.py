@@ -1,9 +1,16 @@
 """Unit tests for core inventory models: Warehouse, Location, Item."""
 
 import pytest
+from django.contrib.auth.models import User
 from django.db.utils import IntegrityError
 
-from apps.inventory.models import Item, Location, Warehouse
+from apps.inventory.models import (
+    InventoryRecord,
+    Item,
+    Location,
+    StockMovement,
+    Warehouse,
+)
 
 
 @pytest.mark.django_db
@@ -49,3 +56,46 @@ class TestItem:
         Item.objects.create(sku_code="SKU-001", name="Widget")
         with pytest.raises(IntegrityError):
             Item.objects.create(sku_code="SKU-001", name="Duplicate Widget")
+
+
+@pytest.mark.django_db
+class TestInventoryRecord:
+    def test_quantity_available_computed_correctly(self):
+        wh = Warehouse.objects.create(name="Main DC", code="DC1")
+        loc = Location.objects.create(warehouse=wh, zone="A", bin_code="A-01-01")
+        item = Item.objects.create(sku_code="SKU-001", name="Widget")
+        record = InventoryRecord.objects.create(
+            item=item,
+            location=loc,
+            warehouse=wh,
+            quantity_on_hand=100,
+            quantity_reserved=30,
+        )
+        assert record.quantity_available == 70
+
+    def test_duplicate_slot_raises_integrity_error(self):
+        wh = Warehouse.objects.create(name="Main DC", code="DC1")
+        loc = Location.objects.create(warehouse=wh, zone="A", bin_code="A-01-01")
+        item = Item.objects.create(sku_code="SKU-001", name="Widget")
+        InventoryRecord.objects.create(item=item, location=loc, warehouse=wh)
+        with pytest.raises(IntegrityError):
+            InventoryRecord.objects.create(item=item, location=loc, warehouse=wh)
+
+
+@pytest.mark.django_db
+class TestStockMovement:
+    def test_create_receipt_movement(self):
+        wh = Warehouse.objects.create(name="Main DC", code="DC1")
+        loc = Location.objects.create(warehouse=wh, zone="A", bin_code="A-01-01")
+        item = Item.objects.create(sku_code="SKU-001", name="Widget")
+        user = User.objects.create_user(username="picker1", password="test")
+
+        movement = StockMovement.objects.create(
+            item=item,
+            to_location=loc,
+            quantity=50,
+            movement_type=StockMovement.MovementType.RECEIPT,
+            performed_by=user,
+        )
+        assert movement.from_location is None
+        assert str(movement) == "RECEIPT - SKU-001 x50"

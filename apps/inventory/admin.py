@@ -2,7 +2,7 @@
 
 from django.contrib import admin
 
-from .models import Item, Location, Warehouse
+from .models import InventoryRecord, Item, Location, StockMovement, Warehouse
 
 
 @admin.register(Warehouse)
@@ -38,3 +38,42 @@ class ItemAdmin(admin.ModelAdmin):
     )
     search_fields = ("sku_code", "name")
     list_filter = ("lot_tracked", "serial_tracked", "is_active")
+
+
+@admin.register(InventoryRecord)
+class InventoryRecordAdmin(admin.ModelAdmin):
+    list_display = (
+        "item",
+        "location",
+        "quantity_on_hand",
+        "quantity_reserved",
+        "quantity_available",
+        "status",
+    )
+    list_filter = ("warehouse", "status")
+    search_fields = (
+        "item__sku_code",
+        "location__bin_code",
+        "lot_number",
+        "serial_number",
+    )
+
+
+@admin.register(StockMovement)
+class StockMovementAdmin(admin.ModelAdmin):
+    list_display = (
+        "movement_type",
+        "item",
+        "from_location",
+        "to_location",
+        "quantity",
+        "performed_by",
+        "created_at",
+    )
+    list_filter = ("movement_type", "created_at")
+    search_fields = ("item__sku_code", "reference_id")
+    readonly_fields = [f.name for f in StockMovement._meta.fields]
+
+    def has_delete_permission(self, request, obj=None):
+        """Prevent deletion from admin — this is an append-only audit ledger."""
+        return False
